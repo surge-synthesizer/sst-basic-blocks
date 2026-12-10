@@ -96,7 +96,8 @@ inline uint16_t endian_write_int16BE(uint16_t t)
 
 inline auto endian_read_int16BE(uint16_t a) { return endian_write_int16BE(a); }
 
-inline auto endian_copyblock16LE(int16_t *dst, int16_t *src, size_t count)
+// untyped since blobs hold samples at any byte offset
+inline auto endian_copyblock16LE(void *dst, const void *src, size_t count)
 {
 #if !DO_SWAP
     memcpy(dst, src, count * sizeof(int16_t));
@@ -105,7 +106,7 @@ inline auto endian_copyblock16LE(int16_t *dst, int16_t *src, size_t count)
 #endif
 }
 
-inline auto endian_copyblock32LE(int32_t *dst, int32_t *src, size_t count)
+inline auto endian_copyblock32LE(void *dst, const void *src, size_t count)
 {
 #if !DO_SWAP
     memcpy(dst, src, count * sizeof(uint32_t));

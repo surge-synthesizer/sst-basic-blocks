@@ -28,9 +28,12 @@
 #include "sst/basic-blocks/simd/setup.h"
 
 #include "sst/basic-blocks/mechanics/block-ops.h"
+#include "sst/basic-blocks/mechanics/endian-ops.h"
 
 namespace mech = sst::basic_blocks::mechanics;
 #include <iostream>
+#include <cstdint>
+#include <cstring>
 
 TEST_CASE("Clear and Copy", "[block]")
 {
@@ -79,5 +82,35 @@ TEST_CASE("Clear and Copy", "[block]")
         mech::scale_accumulate_from_to<bs>(f, 0.25f, g);
         for (int i = 0; i < bs; ++i)
             REQUIRE(0.75f * f[i] == g[i]);
+    }
+}
+TEST_CASE("Endian Copy Blocks At Unaligned Offsets", "[block]")
+{
+    // file blobs put sample data at any byte offset
+    static constexpr int n{17};
+    unsigned char blob[n * sizeof(int32_t) + 1];
+    for (size_t i = 0; i < sizeof(blob); ++i)
+        blob[i] = (unsigned char)(i * 7 + 3);
+
+    SECTION("16")
+    {
+        int16_t out[n];
+        mech::endian_copyblock16LE(out, blob + 1, n);
+        REQUIRE(memcmp(out, blob + 1, n * sizeof(int16_t)) == 0);
+
+        unsigned char back[n * sizeof(int16_t) + 1]{};
+        mech::endian_copyblock16LE(back + 1, out, n);
+        REQUIRE(memcmp(back + 1, blob + 1, n * sizeof(int16_t)) == 0);
+    }
+
+    SECTION("32")
+    {
+        int32_t out[n];
+        mech::endian_copyblock32LE(out, blob + 1, n);
+        REQUIRE(memcmp(out, blob + 1, n * sizeof(int32_t)) == 0);
+
+        unsigned char back[n * sizeof(int32_t) + 1]{};
+        mech::endian_copyblock32LE(back + 1, out, n);
+        REQUIRE(memcmp(back + 1, blob + 1, n * sizeof(int32_t)) == 0);
     }
 }
