@@ -1412,6 +1412,41 @@ TEST_CASE("Custom Min Max and Default")
         REQUIRE(p.valueFromString("R", em).value_or(1000) == 1);
         REQUIRE(p.valueFromString("C", em).value_or(1000) == 0);
     }
+
+    SECTION("Pan C only covers what displays as zero")
+    {
+        auto p = pmd::ParamMetaData().asPan();
+        REQUIRE(p.valueToString(0.004).value_or("") == "C");
+        // these display as 1 % and used to read C
+        REQUIRE(p.valueToString(0.008).value_or("") == "1 %");
+        REQUIRE(p.valueToString(-0.008).value_or("") == "-1 %");
+    }
+    SECTION("Tolerance follows decimal places set after the label")
+    {
+        auto p =
+            pmd::ParamMetaData().asPercentBipolar().withCustomDefaultDisplay("C").withDecimalPlaces(
+                0);
+        REQUIRE(p.valueToString(0.004).value_or("") == "C");
+        REQUIRE(p.valueToString(0.006).value_or("") == "1 %");
+    }
+    SECTION("An explicit tolerance is kept")
+    {
+        auto p = pmd::ParamMetaData().asPercentBipolar().withCustomValueDisplay("Mid", 0.f, 0.05f);
+        REQUIRE(p.valueToString(0.09).value_or("") == "Mid");
+    }
+}
+
+TEST_CASE("Wheel notch step defaults", "[param]")
+{
+    REQUIRE(pmd::ParamMetaData().wheelNotchStep == 0.f);
+    REQUIRE(pmd::ParamMetaData().asSemitoneRange().wheelNotchStep == 1.f);
+    REQUIRE(pmd::ParamMetaData().asAudibleFrequency().wheelNotchStep == 1.f);
+    REQUIRE(pmd::ParamMetaData().withRange(-24, 24).withSemitoneFormatting().wheelNotchStep == 1.f);
+    REQUIRE(pmd::ParamMetaData().asMIDIPitch().wheelNotchStep == 1.f);
+    REQUIRE(pmd::ParamMetaData().asLfoRate().wheelNotchStep == 1.f / 8.f);
+    REQUIRE(pmd::ParamMetaData().asEnvelopeTime().wheelNotchStep == 0.f);
+    REQUIRE(pmd::ParamMetaData().asPan().wheelNotchStep == 0.f);
+    REQUIRE(pmd::ParamMetaData().asSemitoneRange().withWheelNotchStep(0.5f).wheelNotchStep == 0.5f);
 }
 
 TEST_CASE("Short Name", "[param]")
