@@ -281,6 +281,15 @@ struct ParamMetaData
         return res;
     }
 
+    // one mouse wheel notch moves this far in stored units; 0 leaves it to the ui
+    float wheelNotchStep{0.f};
+    ParamMetaData withWheelNotchStep(float s) const
+    {
+        auto res = *this;
+        res.wheelNotchStep = s;
+        return res;
+    }
+
     /*
      * Enabled indicates whether or not this parameter is used by the provider.
      * This is handy in dynamic situations where theres inter-param action, ike
@@ -870,6 +879,7 @@ struct ParamMetaData
     {
         return withATwoToTheBFormatting(440, 1.0 / 12.0, "Hz")
             .withIntegerQuantization()
+            .withWheelNotchStep(1.f)
             .withFeature(Features::ALLOW_MIDI_NOTENAMES);
     }
     ParamMetaData withSemitoneZeroAtMIDIZeroFormatting()
@@ -912,6 +922,7 @@ struct ParamMetaData
     {
         return withLinearScaleFormatting("semitones")
             .withIntegerQuantization()
+            .withWheelNotchStep(1.f)
             .withFeature(Features::ALLOW_TUNING_FRACTION_TYPEINS);
     }
     ParamMetaData withLogarithmicFormating(std::string_view units, float scale = 1,
@@ -1054,7 +1065,8 @@ struct ParamMetaData
         return withCustomValueDisplay(v, defaultVal);
     }
 
-    ParamMetaData withCustomValueDisplay(std::string_view v, float val, float tol = 0.005)
+    // tol is a fraction of the range; below 0 means half a display step
+    ParamMetaData withCustomValueDisplay(std::string_view v, float val, float tol = -1.f)
     {
         auto res = withValueLabelRemoved(val);
         if (!res.quantaOnly)
@@ -1155,6 +1167,7 @@ struct ParamMetaData
             .withDefault(60.f)
             .withLinearScaleFormatting("semitones")
             .withIntegerQuantization()
+            .withWheelNotchStep(1.f)
             .withDecimalPlaces(0);
     }
     ParamMetaData asMIDINote()
@@ -1173,6 +1186,7 @@ struct ParamMetaData
             .temposyncable()
             .withTemposyncMultiplier(-1)
             .withIntegerQuantization()
+            .withWheelNotchStep(1.f / 8.f)
             .withATwoToTheBFormatting(1, 1, "Hz");
     }
     ParamMetaData asSemitoneRange(float lower = -96, float upper = 96)
@@ -1271,6 +1285,20 @@ struct ParamMetaData
             .withLinearScaleFormatting("dB");
     }
 
+    float customLabelTolerance(float tol) const
+    {
+        if (tol >= 0)
+            return tol;
+        auto range = maxVal - minVal;
+        if (range <= 0)
+            return 0.005f;
+        if (type == INT)
+            return 0.5f / range;
+        if (displayScale == LINEAR && svA != 0)
+            return 0.5f * std::pow(10.f, -(float)decimalPlaces) / std::fabs(svA) / range;
+        return 0.005f;
+    }
+
     ParamMetaData asPan()
     {
         return asPercentBipolar()
@@ -1341,7 +1369,7 @@ inline std::optional<std::string> ParamMetaData::valueToString(float val,
             auto dv = std::get<1>(det);
             auto da = std::get<2>(det);
 
-            if (fabs(val - dv) < da * (maxVal - minVal))
+            if (fabs(val - dv) < customLabelTolerance(da) * (maxVal - minVal))
                 return std::get<0>(det);
         }
 
@@ -1382,7 +1410,7 @@ inline std::optional<std::string> ParamMetaData::valueToString(float val,
         auto dv = std::get<1>(det);
         auto da = std::get<2>(det);
 
-        if (fabs(val - dv) < da * (maxVal - minVal))
+        if (fabs(val - dv) < customLabelTolerance(da) * (maxVal - minVal))
             return std::get<0>(det);
     }
 
