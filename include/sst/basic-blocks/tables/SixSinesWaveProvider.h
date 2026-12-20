@@ -188,12 +188,7 @@ struct SixSinesWaveProvider
             // res = b + c * (a-b)
             // dres = db + dc (a-b) + c (da - db)
 
-            static constexpr double sqrFreq{4};
-            static constexpr double twoPiS{sqrFreq * twoPi};
-            auto osp = 1.0 / (twoPiS);
-            auto co = osp * acos(-2 * osp) / (twoPi /* rad->0.1 units */);
-
-            fillTable(WaveForm::SAWISH, [co](double x, int Q) {
+            fillTable(WaveForm::SAWISH, [](double x, int Q) {
                 auto a = 1.0 - 2 * x;
                 auto da = -2;
 

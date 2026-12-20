@@ -254,7 +254,7 @@ template <uint32_t stride> struct SSESincInterpolater
     size_t frames{1}, offset{stp::FIRipol_N};
     const float *sinctable{nullptr}; // a pointer copy of the storage member
     SSESincInterpolater(const float *st, float *d, size_t frames)
-        : sinctable(st), frames(frames), data(d)
+        : data(d), frames(frames), sinctable(st)
     {
     }
 
@@ -264,7 +264,7 @@ template <uint32_t stride> struct SSESincInterpolater
      * pointer address of its table
      */
     SSESincInterpolater(const tables::SurgeSincTableProvider &st, float *d, size_t frames)
-        : sinctable(st.sinctable), data(d), frames(frames)
+        : data(d), frames(frames), sinctable(st.sinctable)
     {
     }
 

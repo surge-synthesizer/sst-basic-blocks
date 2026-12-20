@@ -60,7 +60,7 @@ struct CoeffHolder
     }
 };
 
-static void prepareEBOscillators(double sr)
+inline void prepareEBOscillators(double sr)
 {
     // always do 44100 since thats the default setup below even though other
     // SR will swap it out when we call setSampleRate. This keeps us no-arg
@@ -203,11 +203,6 @@ struct EBSaw : EBOscillatorBase<EBSaw<SmoothingStrategy>, SmoothingStrategy>
         else if (this->sphase >= 1)
         {
             float samplesInPast = (this->sphase - 1) / (srval * freq);
-            auto lastSampleValue = valueAt(this->sphase - srval * freq);
-            auto thisSampleValue = valueAt(this->sphase - 1);
-
-            auto dv = lastSampleValue - thisSampleValue;
-
             this->sphase = (this->sphase - 1);
             this->blep.add(-2, 1, this->csip(samplesInPast));
         }
