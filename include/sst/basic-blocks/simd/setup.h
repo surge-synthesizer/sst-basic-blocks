@@ -84,9 +84,8 @@
  * Include SIMDE
  */
 #ifndef SIMDE_UNAVAILABLE
-#ifdef SST_SIMD_ARM64EC
+// windows defines HUGE_VAL early, so simde assumes cmath and uses std::isnan
 #include <cmath>
-#endif
 
 #ifndef SST_SIMD_NATIVE_X86
 #ifndef SST_SIMD_OMIT_NATIVE_ALIASES
