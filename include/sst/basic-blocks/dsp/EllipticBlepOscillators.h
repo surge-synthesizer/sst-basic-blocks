@@ -156,18 +156,33 @@ template <typename Impl, typename SmoothingStrategy = LagSmoothingStrategy> stru
      * any of our algorithms here ever generate an exact 1.
      */
     inline float csip(float sip) { return std::clamp(sip, 0.f, 0.999999f); }
-    void syncTurnaroundCorrection(float freq, float srval)
+    template <bool secondOrderReset = false> void syncTurnaroundCorrection(float freq, float srval)
     {
-        float samplesInPast = (this->phase - 1) / (freq);
-        float syncSamplesInPast = samplesInPast * srval;
-        float syncAtTurnaround = this->sphase - syncSamplesInPast * freq;
-        float valueAtTurnaround = Impl::valueAt(syncAtTurnaround);
-        float newValueAtTurnaround = Impl::valueAt(0);
-        ;
+        if constexpr (secondOrderReset)
+        {
+            /*
+             * In the semisine and triangle waveforms, a sync sweep sounds way better
+             * if the discontinuities at the sync points are of the same order as the ones
+             * present in the raw waveform (2nd). This can be achieved by resetting not to 0 phase
+             * but rather to 1 - the phase before the reset.
+             */
+            float samplesInPast = (this->phase - 1) / (freq);
+            float oldSlope = Impl::slopeAt(this->sphase);
+            float newSlope = Impl::slopeAt(1 - this->sphase);
+            float dSlope = newSlope - oldSlope;
+            this->blep.add(dSlope, 2, this->csip(samplesInPast));
+        }
+        else
+        {
+            float samplesInPast = (this->phase - 1) / (freq);
+            float syncSamplesInPast = samplesInPast * srval;
+            float syncAtTurnaround = this->sphase - syncSamplesInPast * freq;
+            float valueAtTurnaround = Impl::valueAt(syncAtTurnaround);
+            float newValueAtTurnaround = Impl::valueAt(0);
+            float changeAtTurnaround = newValueAtTurnaround - valueAtTurnaround;
 
-        float changeAtTurnaround = newValueAtTurnaround - valueAtTurnaround;
-
-        this->blep.add(changeAtTurnaround, 1, this->csip(samplesInPast));
+            this->blep.add(changeAtTurnaround, 1, this->csip(samplesInPast));
+        }
     }
 
     signalsmith::blep::EllipticBlep<float> blep;
@@ -545,7 +560,6 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
 {
     float step()
     {
-        // TODO: This needs a blep order 2 correction for the derivative change at sphase==0
         auto freq = SmoothingStrategy::getValue(this->dphase);
         auto srval = SmoothingStrategy::getValue(this->sratio);
 
@@ -583,13 +597,13 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
         {
             if (this->sphase < 1)
             {
-                this->syncTurnaroundCorrection(freq, srval);
+                this->template syncTurnaroundCorrection<true>(freq, srval);
             }
             this->phase -= 1;
-            this->sphase = this->phase * srval;
+            this->sphase = 1 - this->sphase;
         }
 
-        float result = valueAt(this->sphase); // naive sawtooth
+        float result = valueAt(this->sphase);
 
         result += this->blep.get();     // add in BLEP residue
         result = this->allpass(result); // (optional) phase correction
@@ -620,13 +634,15 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
 
     static float valueAt(float sphase)
     {
-        float sign{1.f};
-
         sphase *= 0.5;
         auto ang = sphase * 360.0;
-        auto res = sign * 4 * ang * (180 - ang) / (40500 - ang * (180 - ang));
+        auto res = 4 * ang * (180 - ang) / (40500 - ang * (180 - ang));
 
         return M_PI * res * 0.5 - 1.0;
+    }
+    static float slopeAt(float sphase)
+    {
+        return M_PI * valueAt(sphase > .5f ? sphase - .5f : sphase + .5f);
     }
 };
 
