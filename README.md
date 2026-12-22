@@ -3,6 +3,9 @@
 `sst-basic-blocks` is our base level utility classes for things like parameters, block operations,
 sse helpers, base level dsp, and more. It's the 'bottom of the stack' in the surge libraries.
 
+To draw pictures of how much the elliptic blep oscillators alias, see
+[utils/README.md](utils/README.md).
+
 ## An important note about licensing
 
 `sst-basic-blocks` is largely derived from refactoring surge and other properties which are GPL3
