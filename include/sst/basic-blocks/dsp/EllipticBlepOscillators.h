@@ -160,12 +160,7 @@ template <typename Impl, typename SmoothingStrategy = LagSmoothingStrategy> stru
     {
         if constexpr (secondOrderReset)
         {
-            /*
-             * In the semisine and triangle waveforms, a sync sweep sounds way better
-             * if the discontinuities at the sync points are of the same order as the ones
-             * present in the raw waveform (2nd). This can be achieved by resetting not to 0 phase
-             * but rather to 1 - the phase before the reset.
-             */
+            // See comment in semisine impl
             float samplesInPast = (this->phase - 1) / (freq);
             float oldSlope = Impl::slopeAt(this->sphase);
             float newSlope = Impl::slopeAt(1 - this->sphase);
@@ -571,8 +566,17 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
         if (this->onsetChargePending)
             chargeOnset(dphase, turnsPerSample);
 
+        /*
+         * We can't just increment phase and sphase separately here
+         * because of the sync behavior we want. Reset at sphase jumps to
+         * 1-sphase, which for static sync works fine with our prior increment strategy,
+         * but if you modulate sync back down to zero it'll leave the phase and sphase
+         * desynced. Therefore compute sphase as a fixed relation to phase instead.
+         */
         this->phase += freq;
-        this->sphase += freq * srval;
+        auto offset = -1.f / (2.f * srval) + .5f;
+        auto scaledPhase = (this->phase - offset) * srval;
+        this->sphase = std::fmod(std::fmod(scaledPhase, 1) + 1, 1);
 
         this->blep.step();
 
@@ -589,7 +593,6 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
             float samplesInPast = (this->sphase - 1) / (srval * freq);
             auto dDeriv = M_PI * M_PI * srval * freq;
             this->blep.add(dDeriv, 2, this->csip(samplesInPast));
-            this->sphase -= 1;
         }
 
         // this turns us around externally
@@ -600,7 +603,6 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
                 this->template syncTurnaroundCorrection<true>(freq, srval);
             }
             this->phase -= 1;
-            this->sphase = 1 - this->sphase;
         }
 
         float result = valueAt(this->sphase);
