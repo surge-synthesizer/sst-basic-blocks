@@ -196,6 +196,13 @@ struct EBSaw : EBOscillatorBase<EBSaw<SmoothingStrategy>, SmoothingStrategy>
 
         if (this->phase >= 1)
         {
+            // the follower may have wrapped just before the restart
+            if (this->sphase - (this->phase - 1) * srval >= 1)
+            {
+                float samplesInPast = (this->sphase - 1) / (srval * freq);
+                this->blep.add(-2, 1, this->csip(samplesInPast));
+                this->sphase -= 1;
+            }
             this->syncTurnaroundCorrection(freq, srval);
             this->phase -= 1;
             this->sphase = this->phase * srval;
@@ -504,10 +511,10 @@ struct EBApproxSin : EBOscillatorBase<EBApproxSin<SmoothingStrategy>, SmoothingS
         // this turns us around externally
         if (this->phase >= 1)
         {
-            if (this->sphase < 1)
-            {
-                this->syncTurnaroundCorrection(freq, srval);
-            }
+            // the follower may have wrapped before the restart, or not got there yet
+            if (this->sphase - (this->phase - 1) * srval >= 1)
+                this->sphase -= 1;
+            this->syncTurnaroundCorrection(freq, srval);
             this->phase -= 1;
             this->sphase = this->phase * srval;
         }
@@ -658,40 +665,19 @@ struct EBPulse : EBOscillatorBase<EBPulse<SmoothingStrategy>, SmoothingStrategy>
 
         this->blep.step();
 
-        // sync turnaround
+        const float dsphase = freq * srval;
         if (this->phase >= 1)
         {
-            if (level == -1)
-            {
-                float samplesInPast = (this->phase - 1) / (freq);
-                // low to high
-                this->blep.add(2, 1, this->csip(samplesInPast));
-            }
+            // edges before the restart, then the restart's own
+            float samplesInPast = (this->phase - 1) / freq;
+            edges(this->sphase - samplesInPast * dsphase, samplesInPast, dsphase, wval);
+            if (level < 0)
+                edge(1, samplesInPast);
 
             this->phase -= 1;
             this->sphase = this->phase * srval;
-            level = 1;
         }
-
-        // mid width turnaround
-        if (this->sphase > wval && level > 0)
-        {
-            float samplesInPast = (this->sphase - wval) / (srval * freq);
-
-            level = -1;
-            // high to low
-            this->blep.add(-2, 1, this->csip(samplesInPast));
-        }
-
-        if (this->sphase > 1)
-        {
-            float samplesInPast = (this->sphase - 1) / (srval * freq);
-
-            level = 1;
-            // low to high
-            this->blep.add(2, 1, this->csip(samplesInPast));
-            this->sphase -= 1;
-        }
+        this->sphase = edges(this->sphase, 0, dsphase, wval);
 
         float result = level;
 
@@ -709,6 +695,28 @@ struct EBPulse : EBOscillatorBase<EBPulse<SmoothingStrategy>, SmoothingStrategy>
     }
 
   protected:
+    void edge(float to, float samplesInPast)
+    {
+        this->blep.add(to - level, 1, this->csip(samplesInPast));
+        level = to;
+    }
+
+    // every edge the follower crosses getting to sphase, which it reached this many samples
+    // ago, in time order; returns sphase wrapped
+    float edges(float sphase, float endsInPast, float dsphase, float w)
+    {
+        if (level > 0 && sphase > w)
+            edge(-1, endsInPast + (sphase - w) / dsphase);
+        if (sphase > 1)
+        {
+            sphase -= 1;
+            edge(1, endsInPast + sphase / dsphase);
+            if (sphase > w)
+                edge(-1, endsInPast + (sphase - w) / dsphase);
+        }
+        return sphase;
+    }
+
     // SmoothingStrategy::smoothValue_t width;
     typename SmoothingStrategy::smoothValue_t width;
     float level{1};
