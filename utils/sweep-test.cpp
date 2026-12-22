@@ -26,8 +26,11 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <string>
 
 #include "sst/basic-blocks/dsp/EllipticBlepOscillators.h"
 
@@ -194,53 +197,144 @@ struct RIFFWavWriter
     [[nodiscard]] size_t getSampleCount() const { return dataLen / (nChannels * sizeof(float)); }
 };
 
-template<typename T>
-int go(const char *fname)
+static constexpr int blockSize{8};
+namespace sdsp = sst::basic_blocks::dsp;
+using ss = sdsp::BlockInterpSmoothingStrategy<blockSize>;
+
+// the same phase and sync logic as the EB oscillators, with no blep
+template <typename Shape> struct Naive
 {
-    double sr{48000};
-    T inst;
-    inst.setSampleRate(sr);
+    Shape shape;
+    double sampleRate{1};
+    double phase{0}, sphase{0};
+    ss::smoothValue_t dphase, sratio;
 
-    std::string outPath{fname};
-    RIFFWavWriter writer(outPath.c_str(), 1);
+    explicit Naive(Shape s) : shape(s) {}
+
+    void setSampleRate(double sr) { sampleRate = sr; }
+    void setFrequency(float f) { ss::setTarget(dphase, f / sampleRate); }
+    void setSyncRatio(float r) { ss::setTarget(sratio, r); }
+
+    float step()
+    {
+        auto freq = ss::getValue(dphase);
+        auto srval = ss::getValue(sratio);
+        phase += freq;
+        sphase += freq * srval;
+        if (phase >= 1)
+        {
+            phase -= 1;
+            sphase = phase * srval;
+        }
+        else if (sphase >= 1)
+        {
+            sphase -= 1;
+        }
+        ss::process(dphase);
+        ss::process(sratio);
+        return shape((float)sphase);
+    }
+};
+
+template <typename T> bool writeSweep(T &inst, const std::string &path, int sampleRate, float sync)
+{
+    static constexpr double startHz{100};
+    // with the fundamental at half of nyquist only the first harmonic is left
+    const double topHz = startHz + (sampleRate - startHz) * 0.25;
+
+    inst.setSampleRate(sampleRate);
+
+    RIFFWavWriter writer(path.c_str(), 1);
     if (!writer.openFile())
-        return 2;
+    {
+        std::cerr << writer.errMsg << std::endl;
+        return false;
+    }
     writer.writeRIFFHeader();
-    writer.writeFMTChunk(44100);
-
+    writer.writeFMTChunk(sampleRate);
     writer.startDataChunk();
 
-    for (int i=0; i<sr* 2; ++i)
+    for (int i = 0; i < sampleRate * 2; ++i)
     {
-        if (i % 8 == 0)
+        if (i % blockSize == 0)
         {
-            float fi = i / sr;
+            double fi = (double)i / sampleRate;
             if (fi > 1)
-                fi = 1 - (fi-1);
-            inst.setFrequency(100 + fi * (sr - 100) * 0.25);
+                fi = 2 - fi;
+            inst.setFrequency(startHz + fi * (topHz - startHz));
+            inst.setSyncRatio(sync);
         }
-        float d[2];
         float s = inst.step();
-        d[0] = s;
-        d[1] = s;
-        writer.pushSamples(d);
+        writer.pushInterleavedBlock(&s, 1);
     }
-    if (!writer.closeFile())
-        return 1;
-
-    return 0;
+    return writer.closeFile();
 }
 
-int main()
+int main(int argc, char **argv)
 {
-    static constexpr int blockSize{8};
-    namespace sdsp = sst::basic_blocks::dsp;
-    using ss = sdsp::BlockInterpSmoothingStrategy<blockSize>;
-    go<sdsp::EBSaw<ss>>( "/tmp/sweepSaw.wav");
-    go<sdsp::EBTri<ss>>( "/tmp/sweepTri.wav");
-    go<sdsp::EBPulse<ss>>( "/tmp/sweepPulse.wav");
-    go<sdsp::EBApproxSin<ss>>( "/tmp/sweepSin.wav");
-    go<sdsp::EBApproxSemiSin<ss>>( "/tmp/sweepSemiSin.wav");
+    if (argc < 2 || argc > 3)
+    {
+        std::cerr << "usage: " << argv[0] << " output-directory [sample-rate]" << std::endl;
+        return 1;
+    }
+    const std::filesystem::path outDir{argv[1]};
+    const int sampleRate = argc > 2 ? std::atoi(argv[2]) : 48000;
+    if (sampleRate < 8000)
+    {
+        std::cerr << "sample rate must be a number, at least 8000" << std::endl;
+        return 1;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(outDir, ec);
+    if (ec)
+    {
+        std::cerr << "cannot create " << argv[1] << ": " << ec.message() << std::endl;
+        return 1;
+    }
 
-    return 0;
+    bool ok{true};
+    auto pair = [&](const std::string &name, auto osc, auto shape, float sync = 1.f) {
+        Naive naive(shape);
+        ok = writeSweep(osc, (outDir / (name + ".wav")).string(), sampleRate, sync) && ok;
+        ok = writeSweep(naive, (outDir / (name + "-naive.wav")).string(), sampleRate, sync) && ok;
+    };
+
+    auto pulse = [](float w) {
+        sdsp::EBPulse<ss> osc;
+        osc.setWidth(w);
+        return osc;
+    };
+    auto pulseShape = [](float w) {
+        return [w](float p) { return (p > w ? -1.f : 1.f) - (2 * w - 1); };
+    };
+    auto triToSaw = [](float w) {
+        sdsp::EBTriToSaw<ss> osc;
+        osc.setWidth(w);
+        return osc;
+    };
+    auto triToSawShape = [](float w) {
+        return [w](float p) { return sdsp::EBTriToSaw<ss>::valueAt(p, w); };
+    };
+
+    using Saw = sdsp::EBSaw<ss>;
+    using Tri = sdsp::EBTri<ss>;
+    using Sin = sdsp::EBApproxSin<ss>;
+    using SemiSin = sdsp::EBApproxSemiSin<ss>;
+
+    pair("sweepSaw", Saw(), &Saw::valueAt);
+    pair("sweepTri", Tri(), &Tri::valueAt);
+    pair("sweepPulse", pulse(0.5f), pulseShape(0.5f));
+    pair("sweepPulseWidth10", pulse(0.1f), pulseShape(0.1f));
+    pair("sweepSin", Sin(), &Sin::valueAt);
+    pair("sweepSemiSin", SemiSin(), &SemiSin::valueAt);
+    pair("sweepTriToSawWidth75", triToSaw(0.75f), triToSawShape(0.75f));
+    pair("sweepTriToSawWidth95", triToSaw(0.95f), triToSawShape(0.95f));
+
+    static constexpr float sync{2.7f};
+    pair("syncSaw", Saw(), &Saw::valueAt, sync);
+    pair("syncTri", Tri(), &Tri::valueAt, sync);
+    pair("syncPulse", pulse(0.5f), pulseShape(0.5f), sync);
+    pair("syncSin", Sin(), &Sin::valueAt, sync);
+
+    return ok ? 0 : 1;
 }
