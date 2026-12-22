@@ -2187,6 +2187,89 @@ TEST_CASE("Elliptic Blep Triangle Sync", "[dsp]")
     }
 }
 
+TEST_CASE("Elliptic Blep Aliasing With Edges Close Together", "[dsp]")
+{
+    namespace bbd = sst::basic_blocks::dsp;
+    using strat_t = bbd::BlockInterpSmoothingStrategy<16>;
+
+    // the loudest thing below 18kHz which isn't a harmonic, in dB. an odd number of cycles
+    // in a power of two samples puts harmonics and aliases exactly on different bins
+    static constexpr int N{4096};
+    auto worstAlias = [](auto &osc, int cycles, float sync) {
+        osc.setSampleRate(48000);
+        osc.setFrequency(48000.f * cycles / N);
+        osc.setSyncRatio(sync);
+        for (int i = 0; i < 48000; ++i)
+            osc.step();
+        std::vector<double> samples(N), cosine(N);
+        for (int i = 0; i < N; ++i)
+        {
+            samples[i] = osc.step();
+            cosine[i] = std::cos(2 * M_PI * i / N);
+        }
+        double worst{0};
+        for (int bin = 1; bin < N * 18 / 48; ++bin)
+        {
+            if (bin % cycles == 0)
+                continue;
+            double re{0}, im{0};
+            for (int i = 0; i < N; ++i)
+            {
+                re += samples[i] * cosine[(bin * i) % N];
+                im += samples[i] * cosine[(bin * i + N / 4) % N];
+            }
+            worst = std::max(worst, 2 * std::sqrt(re * re + im * im) / N);
+        }
+        return 20 * std::log10(worst + 1e-12);
+    };
+
+    SECTION("pulse")
+    {
+        struct Case
+        {
+            int cycles;
+            float sync, width;
+        };
+        for (auto [cycles, sync, width] :
+             {Case{87, 1.f, 0.5f}, Case{87, 1.f, 0.99f}, Case{715, 1.f, 0.9f},
+              Case{357, 2.7f, 0.5f}, Case{111, 2.05f, 0.5f}, Case{357, 2.7f, 0.1f}})
+        {
+            bbd::EBPulse<strat_t> osc;
+            osc.setWidth(width);
+            const auto alias = worstAlias(osc, cycles, sync);
+            INFO("cycles " << cycles << " sync " << sync << " width " << width << " alias "
+                           << alias);
+            REQUIRE(alias < -60);
+        }
+    }
+
+    SECTION("synced saw")
+    {
+        for (int cycles : {111, 357, 715})
+        {
+            for (float sync : {2.05f, 2.7f, 4.3f})
+            {
+                bbd::EBSaw<strat_t> osc;
+                const auto alias = worstAlias(osc, cycles, sync);
+                INFO("cycles " << cycles << " sync " << sync << " alias " << alias);
+                REQUIRE(alias < -55);
+            }
+        }
+    }
+
+    // the restart also kinks the sine's slope, which isn't corrected; that is small at 2.05
+    SECTION("synced sine")
+    {
+        for (int cycles : {111, 251, 357})
+        {
+            bbd::EBApproxSin<strat_t> osc;
+            const auto alias = worstAlias(osc, cycles, 2.05f);
+            INFO("cycles " << cycles << " alias " << alias);
+            REQUIRE(alias < -55);
+        }
+    }
+}
+
 TEST_CASE("Elliptic Blep Pole Sharing", "[dsp]")
 {
     namespace bbd = sst::basic_blocks::dsp;

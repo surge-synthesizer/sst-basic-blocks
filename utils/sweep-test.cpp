@@ -325,6 +325,7 @@ int main(int argc, char **argv)
     pair("sweepTri", Tri(), &Tri::valueAt);
     pair("sweepPulse", pulse(0.5f), pulseShape(0.5f));
     pair("sweepPulseWidth10", pulse(0.1f), pulseShape(0.1f));
+    pair("sweepPulseWidth90", pulse(0.9f), pulseShape(0.9f));
     pair("sweepSin", Sin(), &Sin::valueAt);
     pair("sweepSemiSin", SemiSin(), &SemiSin::valueAt);
     pair("sweepTriToSawWidth75", triToSaw(0.75f), triToSawShape(0.75f));
