@@ -358,6 +358,87 @@ TEST_CASE("Routing Activation", "[mod-matrix]")
     REQUIRE(*t3PP == Approx(t3PV - 0.5 * fooSVal).margin(1e-5));
 }
 
+TEST_CASE("Process Stops After The Last Route", "[mod-matrix]")
+{
+    FixedMatrix<Config> m;
+    FixedMatrix<Config>::RoutingTable rt;
+
+    auto barS = Config::SourceIdentifier{Config::SourceIdentifier::SI::BAR, 2, 3};
+    auto fooS = Config::SourceIdentifier{Config::SourceIdentifier::SI::FOO};
+    auto unboundS = Config::SourceIdentifier{Config::SourceIdentifier::SI::HOOTIE};
+    float barSVal{1.1}, fooSVal{2.3};
+    m.bindSourceValue(barS, barSVal);
+    m.bindSourceValue(fooS, fooSVal);
+
+    std::array<float, Config::FixedMatrixSize> base{};
+    auto target = [](size_t i) { return Config::TargetIdentifier{(int)i + 1}; };
+    for (size_t i = 0; i < base.size(); ++i)
+    {
+        base[i] = 0.1f * i;
+        m.bindTargetBaseValue(target(i), base[i]);
+    }
+
+    REQUIRE(m.routesInUse == 0);
+    m.process();
+
+    INFO("Gaps and a source nobody bound don't hide the routes after them");
+    rt.updateRoutingAt(2, barS, target(2), 0.5);
+    rt.updateRoutingAt(5, unboundS, target(5), 0.5);
+    rt.updateRoutingAt(15, fooS, target(15), -0.5);
+    m.prepare(rt, 48000, 16);
+    REQUIRE(m.routesInUse == 3);
+    m.process();
+    REQUIRE(m.getTargetValue(target(2)) == Approx(base[2] + 0.5 * barSVal).margin(1e-5));
+    REQUIRE(m.getTargetValue(target(5)) == Approx(base[5]).margin(1e-5));
+    REQUIRE(m.getTargetValue(target(15)) == Approx(base[15] - 0.5 * fooSVal).margin(1e-5));
+
+    INFO("A full table runs every route");
+    for (size_t i = 0; i < base.size(); ++i)
+        rt.updateRoutingAt(i, barS, target(i), 0.25);
+    m.prepare(rt, 48000, 16);
+    REQUIRE(m.routesInUse == Config::FixedMatrixSize);
+    m.process();
+    for (size_t i = 0; i < base.size(); ++i)
+        REQUIRE(m.getTargetValue(target(i)) == Approx(base[i] + 0.25 * barSVal).margin(1e-5));
+
+    INFO("Clearing the table leaves only the base values");
+    rt = {};
+    m.prepare(rt, 48000, 16);
+    REQUIRE(m.routesInUse == 0);
+    m.process();
+    for (size_t i = 0; i < base.size(); ++i)
+        REQUIRE(m.getTargetValue(target(i)) == base[i]);
+}
+
+struct ZeroBaseConfig : public Config
+{
+    static constexpr bool ProvidesNonZeroTargetBases{false};
+};
+
+TEST_CASE("Zero Based Targets Sum And Start Again Each Process", "[mod-matrix]")
+{
+    FixedMatrix<ZeroBaseConfig> m;
+    FixedMatrix<ZeroBaseConfig>::RoutingTable rt;
+
+    auto barS = Config::SourceIdentifier{Config::SourceIdentifier::SI::BAR, 2, 3};
+    auto fooS = Config::SourceIdentifier{Config::SourceIdentifier::SI::FOO};
+    float barSVal{1.1}, fooSVal{2.3};
+    m.bindSourceValue(barS, barSVal);
+    m.bindSourceValue(fooS, fooSVal);
+
+    auto tg = Config::TargetIdentifier{3};
+    rt.updateRoutingAt(1, barS, tg, 0.5);
+    rt.updateRoutingAt(4, fooS, tg, 0.25);
+    m.prepare(rt, 48000, 16);
+
+    for (int i = 0; i < 3; ++i)
+    {
+        m.process();
+        REQUIRE(m.getTargetValue(tg) == Approx(0.5 * barSVal + 0.25 * fooSVal).margin(1e-5));
+        barSVal += 0.3f;
+    }
+}
+
 TEST_CASE("Routing Via", "[mod-matrix]")
 {
     FixedMatrix<Config> m;
