@@ -268,6 +268,8 @@ template <typename ModMatrixTraits> struct FixedMatrix : ModMatrix<ModMatrixTrai
     };
     std::array<RoutingValuePointers, TR::FixedMatrixSize> routingValuePointers{};
     std::array<size_t, TR::FixedMatrixSize> routingValuePointersProcessOrder{};
+    // prepare packs the routes to the front, so process can stop here
+    size_t routesInUse{0};
 
     sst::cpputils::SmallHashMap<typename TR::TargetIdentifier, bool, TR::FixedMatrixSize>
         isOutputMapped;
@@ -427,25 +429,23 @@ template <typename ModMatrixTraits> struct FixedMatrix : ModMatrix<ModMatrixTrai
                 ri++;
             }
         }
+        routesInUse = idx;
     }
 
     void process()
     {
         std::fill(matrixOutputs.begin(), matrixOutputs.end(), 0.f);
 
-        for (const auto &[tgt, outIdx] : targetToOutputIndex)
+        if constexpr (ModMatrixTraits::ProvidesNonZeroTargetBases)
         {
-            if constexpr (ModMatrixTraits::ProvidesNonZeroTargetBases)
+            for (const auto &[tgt, outIdx] : targetToOutputIndex)
             {
                 matrixOutputs[outIdx] = *this->baseValues.at(tgt);
             }
-            else
-            {
-                matrixOutputs[outIdx] = 0.f;
-            }
         }
-        for (auto &ri : routingValuePointersProcessOrder)
+        for (size_t pos = 0; pos < routesInUse; ++pos)
         {
+            auto ri = routingValuePointersProcessOrder[pos];
             assert(ri >= 0 && ri < routingValuePointers.size());
             auto &r = routingValuePointers[ri];
             if (!r.source || !r.target)
