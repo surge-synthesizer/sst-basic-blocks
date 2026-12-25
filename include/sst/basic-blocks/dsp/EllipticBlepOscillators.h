@@ -156,24 +156,66 @@ template <typename Impl, typename SmoothingStrategy = LagSmoothingStrategy> stru
      * any of our algorithms here ever generate an exact 1.
      */
     inline float csip(float sip) { return std::clamp(sip, 0.f, 0.999999f); }
+    template <int order, bool mirroredReset = false>
+        requires(order == 1 || order == 2)
     void syncTurnaroundCorrection(float freq, float srval)
     {
-        float samplesInPast = (this->phase - 1) / (freq);
-        float syncSamplesInPast = samplesInPast * srval;
-        float syncAtTurnaround = this->sphase - syncSamplesInPast * freq;
-        float valueAtTurnaround = Impl::valueAt(syncAtTurnaround);
-        float newValueAtTurnaround = Impl::valueAt(0);
-        ;
+        /*
+         * Right what's this? Well, saw and square waves contain discontinuities,
+         * whereas triangle and semisine waves are continuous but have instant slope
+         * changes. This makes hard sync "fit" subjectively well with the former,
+         * but for tri and semi, sweeping the sync ratio sounds kinda jittery.
+         * We can get a much nicer result for those waves by resetting
+         * to 1 - syncphase instead of 0. That's what mirroredReset is (only
+         * semisine uses it in the end, triangle does its own restart).
+         *
+         * For a sine, finding a strategy that feels similarly congruent
+         * is harder. Maybe later I'll (Andreya) will try a windowed sync
+         * strategy, but for now we're just switching first and second order
+         * corrections depending on where in the wave the reset happens.
+         */
+        if constexpr (mirroredReset)
+        {
+            // See comment in semisine impl
+            float samplesInPast = (this->phase - 1) / (freq);
+            float oldSlope = Impl::slopeAt(this->sphase);
+            float newSlope = Impl::slopeAt(1 - this->sphase);
+            float dSlope = newSlope - oldSlope;
+            this->blep.add(dSlope, 2, this->csip(samplesInPast));
+        }
+        else
+        {
+            float samplesInPast = (this->phase - 1) / (freq);
+            float syncSamplesInPast = samplesInPast * srval;
+            float syncAtTurnaround = this->sphase - syncSamplesInPast * freq;
+            float valueAtTurnaround = Impl::valueAt(syncAtTurnaround);
+            float newValueAtTurnaround = Impl::valueAt(0);
+            float changeAtTurnaround = newValueAtTurnaround - valueAtTurnaround;
 
-        float changeAtTurnaround = newValueAtTurnaround - valueAtTurnaround;
-
-        this->blep.add(changeAtTurnaround, 1, this->csip(samplesInPast));
+            this->blep.add(changeAtTurnaround, order, this->csip(samplesInPast));
+        }
     }
 
     signalsmith::blep::EllipticBlep<float> blep;
     signalsmith::blep::EllipticBlepAllpass<float> allpass;
     float phase = 0, sphase = 0;
     bool onsetChargePending{true};
+
+    void updateCenterSyncPhase(float srval)
+    {
+        /*
+         * We need a different sync strategy for semi and tri as per
+         * the comment in SyncTurnAroundCorrection().
+         * Incrementing like we do in other waves is a bit too stateful
+         * and fragile under modulation. Computing the sync phasor relative
+         * to the leader worked better. The way this works is that at 1:1
+         * sync ratio, the sphase and phase hit 0.5 exactly at the same time.
+         * That must stay true as you sweep sync ratio up. This function does that.
+         */
+        auto offset = -1.f / (2.f * srval) + .5f;
+        auto scaledPhase = (this->phase - offset) * srval;
+        this->sphase = std::fmod(std::fmod(scaledPhase, 1) + 1, 1);
+    }
 
     typename SmoothingStrategy::smoothValue_t sratio, dphase;
 
@@ -196,14 +238,7 @@ struct EBSaw : EBOscillatorBase<EBSaw<SmoothingStrategy>, SmoothingStrategy>
 
         if (this->phase >= 1)
         {
-            // the follower may have wrapped just before the restart
-            if (this->sphase - (this->phase - 1) * srval >= 1)
-            {
-                float samplesInPast = (this->sphase - 1) / (srval * freq);
-                this->blep.add(-2, 1, this->csip(samplesInPast));
-                this->sphase -= 1;
-            }
-            this->syncTurnaroundCorrection(freq, srval);
+            this->template syncTurnaroundCorrection<1>(freq, srval);
             this->phase -= 1;
             this->sphase = this->phase * srval;
         }
@@ -237,7 +272,7 @@ namespace detail
  * so the bottom corner is at (1 - width) / 2 and the top one width later. Slopes are per
  * unit of phase.
  */
-struct EBTriShape
+template <bool skews> struct EBTriShape
 {
     float bottom, top, rise, fall;
     // the least phase between two corners; a sample which moves less crosses one at most
@@ -245,17 +280,45 @@ struct EBTriShape
 
     static constexpr EBTriShape forWidth(float w)
     {
-        return {(1 - w) * 0.5f, (1 + w) * 0.5f, 2 / w, -2 / (1 - w), w < 1 - w ? w : 1 - w};
+        if constexpr (skews)
+        {
+            return {(1 - w) * 0.5f, (1 + w) * 0.5f, 2 / w, -2 / (1 - w), w < 1 - w ? w : 1 - w};
+        }
+        else
+        {
+            return {0.f, .5f, 4.f, -4.f, .5f};
+        }
     }
     constexpr float valueAt(float sphase) const
     {
-        if (sphase >= bottom && sphase < top)
-            return -1 + rise * (sphase - bottom);
-        return 1 + fall * (sphase >= top ? sphase - top : sphase + 1 - top);
+        if constexpr (skews)
+        {
+            if (sphase >= bottom && sphase < top)
+                return -1 + rise * (sphase - bottom);
+            return 1 + fall * (sphase >= top ? sphase - top : sphase + 1 - top);
+        }
+        else
+        {
+            // Starts ascending, else the sync logic
+            // (explained in SyncTurnaroundCorrection())
+            // doesn't work
+            if (sphase < 0.5)
+                return 4 * sphase - 1;
+            return -4 * sphase + 3;
+        }
     }
     constexpr float slopeAt(float sphase) const
     {
-        return sphase >= bottom && sphase < top ? rise : fall;
+        if constexpr (skews)
+        {
+            return sphase >= bottom && sphase < top ? rise : fall;
+        }
+        else
+        {
+            if (sphase < 0.5)
+                return 4.f;
+            return -4.f;
+        }
     }
 };
 
@@ -273,8 +336,6 @@ struct EBTriShape
 template <typename Impl, typename SmoothingStrategy, bool skews>
 struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
 {
-    static constexpr EBTriShape triangle{EBTriShape::forWidth(0.5f)};
-
     EBTriCore()
     {
         if constexpr (skews)
@@ -286,7 +347,6 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
         EBOscillatorBase<Impl, SmoothingStrategy>::reset();
         if constexpr (skews)
             SmoothingStrategy::resetFirstRun(width);
-        lastSPhase = 0;
     }
 
     float step()
@@ -298,7 +358,7 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
             auto w = SmoothingStrategy::getValue(width);
             if (w != skewedWidth)
             {
-                skewed = EBTriShape::forWidth(w);
+                currentShape = EBTriShape<true>::forWidth(w);
                 skewedWidth = w;
             }
         }
@@ -314,7 +374,14 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
 
         auto from = this->sphase;
         this->phase += freq;
-        this->sphase += dsphase;
+        if constexpr (skews)
+        {
+            this->sphase += dsphase;
+        }
+        else
+        {
+            this->updateCenterSyncPhase(srval);
+        }
 
         this->blep.step();
 
@@ -348,8 +415,11 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
             {
                 corners(from, to, 0, dsphase, sh);
             }
-            if (to >= 1)
-                this->sphase -= 1;
+            if constexpr (skews)
+            {
+                if (to >= 1)
+                    this->sphase -= 1;
+            }
         }
 
         // a moving width changes the slope between corners; tell the blep that too
@@ -357,8 +427,8 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
             if (auto now = sh.slopeAt(this->sphase); now != toldSlope)
                 kink(now, 0, dsphase);
 
-        lastSPhase = this->sphase;
-        float result = sh.valueAt(this->sphase); // naive triangle
+        float result{0};
+        result = sh.valueAt(this->sphase); // naive triangle
 
         result += this->blep.get();     // add in BLEP residue
         result = this->allpass(result); // (optional) phase correction
@@ -371,16 +441,9 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
         return result;
     }
 
-    float lastSPhase{0};
-
   protected:
-    const EBTriShape &shape() const
-    {
-        if constexpr (skews)
-            return skewed;
-        else
-            return triangle;
-    }
+    int count{0};
+    const EBTriShape<skews> &shape() const { return currentShape; }
 
     void kink(float to, float samplesInPast, float dsphase)
     {
@@ -390,7 +453,7 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
 
     // every corner the follower crosses going from a to b, which ends this many samples
     // before now; in time order, so each kinks from the slope before it
-    void corners(float a, float b, float endsInPast, float dsphase, const EBTriShape &sh)
+    void corners(float a, float b, float endsInPast, float dsphase, const EBTriShape<skews> &sh)
     {
         if (!(dsphase > 0))
             return;
@@ -407,21 +470,43 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
         }
     }
 
-    // the leader came round, so the follower goes back to phase 0
-    void restart(float from, float freq, float srval, float dsphase, const EBTriShape &sh)
+    // the leader came round, so the follower resets (either to 0 or to 1 - sphase)
+    void restart(float from, float freq, float srval, float dsphase, const EBTriShape<skews> &sh)
     {
-        float samplesInPast = (this->phase - 1) / freq;
-        float atRestart = this->sphase - samplesInPast * dsphase;
-        corners(from, atRestart, samplesInPast, dsphase, sh);
-        // the value jumps back to phase 0's, unless the follower got there too
-        if (this->sphase < 1)
-            this->blep.add(sh.valueAt(0) - sh.valueAt(atRestart), 1, this->csip(samplesInPast));
-        // and the slope back to the falling one, which it may already be on
-        kink(sh.fall, samplesInPast, dsphase);
+        if constexpr (skews)
+        {
+            float samplesInPast = (this->phase - 1) / freq;
+            float atRestart = this->sphase - samplesInPast * dsphase;
+            corners(from, atRestart, samplesInPast, dsphase, sh);
+            // the value jumps back to phase 0's, unless the follower got there too
+            if (this->sphase < 1)
+                this->blep.add(sh.valueAt(0) - sh.valueAt(atRestart), 1, this->csip(samplesInPast));
+            // and the slope back to the falling one, which it may already be on
+            kink(sh.fall, samplesInPast, dsphase);
 
-        this->phase -= 1;
-        this->sphase = this->phase * srval;
-        corners(0, this->sphase, 0, dsphase, sh);
+            this->phase -= 1;
+            this->sphase = this->phase * srval;
+            corners(0, this->sphase, 0, dsphase, sh);
+        }
+        else
+        {
+            float samplesInPast = (this->phase - 1) / freq;
+            float atRestart = this->sphase - samplesInPast * dsphase;
+            corners(from, atRestart, samplesInPast, dsphase, sh);
+            // In this case everything is a kink. No 1st order cuts.
+            if (this->sphase < 1)
+                kink(sh.slopeAt(1 - this->sphase), samplesInPast, dsphase);
+
+            this->phase -= 1;
+
+            auto offset = -1.f / (2.f * srval) + .5f;
+            auto scaledFor0 = -offset * srval;
+            auto sphaseAt0 = std::fmod(std::fmod(scaledFor0, 1) + 1, 1);
+
+            this->updateCenterSyncPhase(srval);
+
+            corners(sphaseAt0, this->sphase, 0, dsphase, sh);
+        }
     }
 
     /*
@@ -431,7 +516,7 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
      * Under sync the pattern repeats each leader cycle: the corners the follower crosses on
      * its way from 0 to the sync ratio, then the restart's kink back to the falling slope.
      */
-    void chargeOnset(float dsphase, float srval, const EBTriShape &sh)
+    void chargeOnset(float dsphase, float srval, const EBTriShape<skews> &sh)
     {
         this->onsetChargePending = false;
         // past this many corners a cycle the charge costs more than the ring it saves
@@ -458,25 +543,12 @@ struct EBTriCore : EBOscillatorBase<Impl, SmoothingStrategy>
 
     // only the triangle to saw moves these
     typename SmoothingStrategy::smoothValue_t width;
-    EBTriShape skewed{triangle};
+    EBTriShape<skews> currentShape{};
     float skewedWidth{0.5f};
     // the slope the blep has been told the naive shape has
     float toldSlope{0};
 };
 } // namespace detail
-
-template <typename SmoothingStrategy = LagSmoothingStrategy>
-struct EBTri : detail::EBTriCore<EBTri<SmoothingStrategy>, SmoothingStrategy, false>
-{
-    static float valueAt(float sphase)
-    {
-        auto uphase = sphase - 0.25 + (sphase < 0.25);
-        if (uphase < 0.5)
-            return 4 * uphase - 1;
-        else
-            return -4 * uphase + 3;
-    }
-};
 
 /*
  * A triangle which leans over into a saw. The width is the share of each cycle spent
@@ -491,8 +563,16 @@ struct EBTriToSaw : detail::EBTriCore<EBTriToSaw<SmoothingStrategy>, SmoothingSt
     }
     static float valueAt(float sphase, float w)
     {
-        return detail::EBTriShape::forWidth(w).valueAt(sphase);
+        return detail::EBTriShape<true>::forWidth(w).valueAt(sphase);
     }
+};
+/*
+ * A triangle without the skew, in which sync uses the mirrored phase strategy
+ * guaranteeing a 2nd-order discontinuity at the reset.
+ */
+template <typename SmoothingStrategy = LagSmoothingStrategy>
+struct EBTri : detail::EBTriCore<EBTri<SmoothingStrategy>, SmoothingStrategy, false>
+{
 };
 
 template <typename SmoothingStrategy = LagSmoothingStrategy>
@@ -511,10 +591,29 @@ struct EBApproxSin : EBOscillatorBase<EBApproxSin<SmoothingStrategy>, SmoothingS
         // this turns us around externally
         if (this->phase >= 1)
         {
-            // the follower may have wrapped before the restart, or not got there yet
-            if (this->sphase - (this->phase - 1) * srval >= 1)
-                this->sphase -= 1;
-            this->syncTurnaroundCorrection(freq, srval);
+            // If the ratio is an integer (including 0 semitones aka 1:1)
+            // we're continuous everywhere, no correction needed.
+            if (this->sphase < 1)
+            {
+                /*
+                 * If the sync ratio is exactly halfway between integers, the wave
+                 * will be continuous but its slope won't be, so we do a second order
+                 * correction. Most of the time though, the sync reset will be
+                 * discontinuous, needing of a first order one.
+                 * The tolerance is set such that typing 7.02 semitones actually hits the
+                 * 2nd order one. Perhaps we ought to actually subtly correct the ratio to be
+                 * 1.5 and not 1.5000389?
+                 */
+                constexpr auto tolerance{.0005f};
+                if (std::fabs((srval - .5f) - std::floor(srval)) < tolerance)
+                {
+                    this->template syncTurnaroundCorrection<2>(freq, srval);
+                }
+                else
+                {
+                    this->template syncTurnaroundCorrection<1>(freq, srval);
+                }
+            }
             this->phase -= 1;
             this->sphase = this->phase * srval;
         }
@@ -523,7 +622,7 @@ struct EBApproxSin : EBOscillatorBase<EBApproxSin<SmoothingStrategy>, SmoothingS
             this->sphase -= 1;
         }
 
-        float result = valueAt(this->sphase); // naive sawtooth
+        float result = valueAt(this->sphase); // naive synced approximate sine
 
         result += this->blep.get();     // add in BLEP residue
         result = this->allpass(result); // (optional) phase correction
@@ -552,7 +651,6 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
 {
     float step()
     {
-        // TODO: This needs a blep order 2 correction for the derivative change at sphase==0
         auto freq = SmoothingStrategy::getValue(this->dphase);
         auto srval = SmoothingStrategy::getValue(this->sratio);
 
@@ -565,7 +663,7 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
             chargeOnset(dphase, turnsPerSample);
 
         this->phase += freq;
-        this->sphase += freq * srval;
+        this->updateCenterSyncPhase(srval);
 
         this->blep.step();
 
@@ -582,7 +680,6 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
             float samplesInPast = (this->sphase - 1) / (srval * freq);
             auto dDeriv = M_PI * M_PI * srval * freq;
             this->blep.add(dDeriv, 2, this->csip(samplesInPast));
-            this->sphase -= 1;
         }
 
         // this turns us around externally
@@ -590,13 +687,13 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
         {
             if (this->sphase < 1)
             {
-                this->syncTurnaroundCorrection(freq, srval);
+                this->template syncTurnaroundCorrection<2, true>(freq, srval);
             }
             this->phase -= 1;
-            this->sphase = this->phase * srval;
+            this->updateCenterSyncPhase(srval);
         }
 
-        float result = valueAt(this->sphase); // naive sawtooth
+        float result = valueAt(this->sphase); // naive synced semisine
 
         result += this->blep.get();     // add in BLEP residue
         result = this->allpass(result); // (optional) phase correction
@@ -627,13 +724,15 @@ struct EBApproxSemiSin : EBOscillatorBase<EBApproxSemiSin<SmoothingStrategy>, Sm
 
     static float valueAt(float sphase)
     {
-        float sign{1.f};
-
         sphase *= 0.5;
         auto ang = sphase * 360.0;
-        auto res = sign * 4 * ang * (180 - ang) / (40500 - ang * (180 - ang));
+        auto res = 4 * ang * (180 - ang) / (40500 - ang * (180 - ang));
 
         return M_PI * res * 0.5 - 1.0;
+    }
+    static float slopeAt(float sphase)
+    {
+        return M_PI * valueAt(sphase > .5f ? sphase - .5f : sphase + .5f);
     }
 };
 
