@@ -2386,49 +2386,30 @@ ParamMetaData::modulationNaturalFromString(std::string_view deltaNatural, float 
     }
     break;
     case A_TWO_TO_THE_B:
-    {
-        try
-        {
-            auto xbv = svA * pow(2, svB * naturalBaseVal) + svD;
-            auto mv =
-                applyAlternateUnscalingOnFromString(deltaNatural, detail::toFloat(deltaNatural));
-            auto rv = xbv + mv;
-            if (rv < 0)
-            {
-                return std::nullopt;
-            }
-
-            auto r = log2(rv / svA) / svB;
-            auto rg = maxVal - minVal;
-            if (r < -rg || r > rg)
-            {
-                return std::nullopt;
-            }
-
-            return (float)(r - naturalBaseVal);
-        }
-        catch (const std::exception &e)
-        {
-            errMsg = "Unable to convert " + std::string(deltaNatural) + " to a float";
-            return std::nullopt;
-        }
-    }
-    break;
     case A_VALUE_TO_THE_B:
     {
         try
         {
-            auto toDisplay = [this, &fs](double x) {
+            auto twoTo = displayScale == A_TWO_TO_THE_B;
+            auto toDisplay = [this, &fs, twoTo](double x) -> double {
+                if (twoTo)
+                    return svA * std::pow(2.0, svB * x + svC) + svD;
                 return valueToTheB(fs.isExtended ? exA * x + exB : x);
+            };
+            auto fromDisplay = [this, &fs, twoTo](double d) -> double {
+                if (twoTo)
+                {
+                    // at or past the end the curve only nears, so endlessly far that way
+                    auto u = std::max((d - svD) / svA, 0.0);
+                    return (std::log2(u) - svC) / svB;
+                }
+                auto r = valueFromTheB(d);
+                return fs.isExtended ? (r - exB) / exA : r;
             };
             auto mv =
                 applyAlternateUnscalingOnFromString(deltaNatural, detail::toFloat(deltaNatural));
             auto base = toDisplay(naturalBaseVal);
-            auto r = valueFromTheB(base + mv);
-            if (fs.isExtended)
-                r = (r - exB) / exA;
-
-            double dist = r - naturalBaseVal;
+            auto dist = fromDisplay(base + mv) - naturalBaseVal;
             double rg = maxVal - minVal;
             if (!(std::fabs(dist) <= rg))
             {

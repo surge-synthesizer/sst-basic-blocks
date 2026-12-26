@@ -1158,6 +1158,54 @@ TEST_CASE("Modulation Natural To String", "[param]")
         REQUIRE(*mv2 == Approx(2.0f).margin(0.01f));
     }
 
+    SECTION("A_TWO_TO_THE_B from string with C and D")
+    {
+        std::string em;
+        for (auto A : {3.f, -3.f})
+            for (auto C : {0.f, -1.f, 2.f})
+                for (auto D : {0.f, 5.f, -14.f})
+                {
+                    auto p = pmd::ParamMetaData()
+                                 .asFloat()
+                                 .withRange(0, 3)
+                                 .withATwoToTheBPlusCPlusDFormatting(A, 2, C, D, "u");
+                    for (auto depth : {-1.f, -0.5f, 0.5f, 1.f})
+                    {
+                        INFO("A " << A << " C " << C << " D " << D << " depth " << depth);
+                        auto md = p.modulationNaturalToString(1.5, depth, false);
+                        auto mv = p.modulationNaturalFromString(md->value, 1.5, em);
+                        REQUIRE(mv.has_value());
+                        REQUIRE(*mv == Approx(depth).margin(0.01));
+                    }
+                }
+    }
+
+    SECTION("A_TWO_TO_THE_B from string is limited by depth, not by where it lands")
+    {
+        // 2^-8 s to 2^-2 s, so where a depth lands is further from zero than the range is wide
+        auto p = pmd::ParamMetaData().asLog2SecondsRange(-8.f, -2.f, -4.f);
+        std::string em;
+        auto md = p.modulationNaturalToString(-4, -3, false);
+        auto mv = p.modulationNaturalFromString(md->value, -4, em);
+        REQUIRE(mv.has_value());
+        REQUIRE(*mv == Approx(-3).margin(0.02));
+
+        // the full range up from the bottom
+        md = p.modulationNaturalToString(-8, 6, false);
+        mv = p.modulationNaturalFromString(md->value, -8, em);
+        REQUIRE(mv.has_value());
+        REQUIRE(*mv == Approx(6).margin(0.01));
+
+        // 2^-4 less 100 ms is below nothing, and 10 s is past the full depth
+        for (auto text : {"-100 ms", "10 s", "hello"})
+        {
+            INFO(text);
+            em.clear();
+            REQUIRE(!p.modulationNaturalFromString(text, -4, em).has_value());
+            REQUIRE(!em.empty());
+        }
+    }
+
     SECTION("CUBED_AS_DECIBEL modulation display")
     {
         auto p = pmd::ParamMetaData().asCubicDecibelAttenuation();
