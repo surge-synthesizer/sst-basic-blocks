@@ -72,6 +72,23 @@ TEST_CASE("Two to the X Provider", "[tables]")
     }
 }
 
+TEST_CASE("Two to the X Provider holds at the ends of its range", "[tables]")
+{
+    tabl::TwoToTheXProvider twox;
+    twox.init();
+
+    for (float x : {16.5f, 17.f, 17.01f, 40.f})
+    {
+        INFO("x=" << x);
+        REQUIRE(twox.twoToThe(x) == Approx(pow(2.0, std::min(x, 17.f))));
+    }
+    for (float x : {-15.f, -15.01f, -40.f})
+    {
+        INFO("x=" << x);
+        REQUIRE(twox.twoToThe(x) == Approx(pow(2.0, -15.0)));
+    }
+}
+
 TEST_CASE("ExpTimeProvider TwentyFiveSecondExpTable", "[tables]")
 {
     tabl::TwentyFiveSecondExpTable expTime;
