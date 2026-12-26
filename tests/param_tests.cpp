@@ -832,6 +832,257 @@ TEST_CASE("Two to the X Formatting")
     }
 }
 
+TEST_CASE("A Value To The B Display Scale", "[param]")
+{
+    using FS = pmd::ParamMetaData::FeatureState;
+    std::string em;
+    auto cubic =
+        pmd::ParamMetaData().asFloat().withRange(-1, 1).withDefault(0).withAValueToTheBFormatting(
+            10, 3, "%");
+
+    SECTION("To string on both sides of zero")
+    {
+        REQUIRE(cubic.supportsStringConversion);
+        REQUIRE(*cubic.valueToString(1) == "10.00 %");
+        REQUIRE(*cubic.valueToString(0.5) == "1.25 %");
+        REQUIRE(*cubic.valueToString(0) == "0.00 %");
+        REQUIRE(*cubic.valueToString(-0.5) == "-1.25 %");
+        REQUIRE(*cubic.valueToString(-1) == "-10.00 %");
+    }
+
+    SECTION("Precision and units follow the feature state")
+    {
+        REQUIRE(*cubic.valueToString(0.5, FS().withHighPrecision(true)) == "1.250000 %");
+        REQUIRE(*cubic.valueToString(-0.5, FS().withNoUnits(true)) == "-1.25");
+        REQUIRE(*cubic.withDecimalPlaces(3).valueToString(0.5) == "1.250 %");
+    }
+
+    SECTION("From string on both sides of zero")
+    {
+        for (auto [text, value] : {std::pair{"1.25 %", 0.5f},
+                                   {"-1.25 %", -0.5f},
+                                   {"1.25", 0.5f},
+                                   {"0", 0.f},
+                                   {"10 %", 1.f},
+                                   {"-10 %", -1.f}})
+        {
+            INFO(text);
+            auto v = cubic.valueFromString(text, em);
+            REQUIRE(v.has_value());
+            REQUIRE(*v == Approx(value).margin(1e-5));
+        }
+    }
+
+    SECTION("From string refuses what it cannot reach or read")
+    {
+        for (auto text : {"10.1 %", "-10.1 %", "100", "hello", ""})
+        {
+            INFO("'" << text << "'");
+            em.clear();
+            REQUIRE(!cubic.valueFromString(text, em).has_value());
+            REQUIRE(!em.empty());
+        }
+    }
+
+    SECTION("Round trips over exponents, offsets and signs of A")
+    {
+        for (auto A : {10.f, -4.f})
+            for (auto B : {0.5f, 1.f, 2.f, 2.5f, 3.f, 4.f})
+                for (auto C : {0.f, -0.25f, 0.5f})
+                    for (auto D : {0.f, 7.f})
+                    {
+                        auto p = pmd::ParamMetaData()
+                                     .asFloat()
+                                     .withRange(-1, 1)
+                                     .withAValuePlusCToTheBPlusDFormatting(A, B, C, D, "u");
+                        for (int i = -10; i <= 10; ++i)
+                        {
+                            auto v = i / 10.f;
+                            INFO("A " << A << " B " << B << " C " << C << " D " << D << " v " << v);
+                            auto u = (double)v + C;
+                            auto want = A * (u < 0 ? -1 : 1) * std::pow(std::fabs(u), B) + D;
+                            REQUIRE(p.valueToTheB(v) == Approx(want).margin(1e-6));
+
+                            auto s = p.valueToString(v, FS().withHighPrecision(true));
+                            REQUIRE(s.has_value());
+                            auto r = p.valueFromString(*s, em);
+                            REQUIRE(r.has_value());
+                            // the text has six places, and the inverse is steep about zero
+                            REQUIRE(p.valueToTheB(*r) == Approx(want).margin(2e-5));
+                        }
+                    }
+    }
+
+    SECTION("C and D shift the value and the display")
+    {
+        auto c = pmd::ParamMetaData().asFloat().withRange(0, 3).withAValuePlusCToTheBFormatting(
+            2, 2, 1, "u");
+        REQUIRE(*c.valueToString(2) == "18.00 u"); // 2 (2 + 1)^2
+        REQUIRE(*c.valueFromString("18 u", em) == Approx(2));
+
+        auto d =
+            pmd::ParamMetaData().asFloat().withRange(0, 3).withAValuePlusCToTheBPlusDFormatting(
+                2, 2, 1, -5, "u");
+        REQUIRE(*d.valueToString(2) == "13.00 u");
+        REQUIRE(*d.valueFromString("13 u", em) == Approx(2));
+    }
+
+    SECTION("An even power keeps its sign")
+    {
+        auto p =
+            pmd::ParamMetaData().asFloat().withRange(-1, 1).withAValueToTheBFormatting(8, 2, "u");
+        REQUIRE(*p.valueToString(-0.5) == "-2.00 u");
+        REQUIRE(*p.valueFromString("-2 u", em) == Approx(-0.5));
+    }
+
+    SECTION("Alternate units switch on size, not sign")
+    {
+        auto p = pmd::ParamMetaData()
+                     .asFloat()
+                     .withRange(-2, 2)
+                     .withAValueToTheBFormatting(1, 3, "s")
+                     .withMilisecondsBelowOneSecond();
+        auto up = p.valueToString(0.5), dn = p.valueToString(-0.5);
+        REQUIRE(up->find("125.0") == 0);
+        REQUIRE(up->find(" ms") != std::string::npos);
+        REQUIRE(*dn == "-" + *up);
+        REQUIRE(p.valueToString(-2)->find("ms") == std::string::npos);
+        REQUIRE(*p.valueFromString(*up, em) == Approx(0.5));
+        REQUIRE(*p.valueFromString(*dn, em) == Approx(-0.5));
+        REQUIRE(*p.valueToString(0.5, FS().withNoUnits(true).withHighPrecision(true)) ==
+                "0.125000");
+    }
+
+    SECTION("Extended values")
+    {
+        auto p = cubic.extendable().withExtendFactors(2.f);
+        auto ext = FS().withExtended(true);
+        REQUIRE(*p.valueToString(0.5, ext) == "10.00 %");
+        REQUIRE(*p.valueFromString("10 %", em, ext) == Approx(0.5));
+
+        // 10 (2 * 0.75)^3 - 10 (2 * 0.5)^3
+        auto md = p.modulationNaturalToString(0.5, 0.25, true, ext);
+        REQUIRE(md->value == "23.75 %");
+        REQUIRE(*p.modulationNaturalFromString(md->value, 0.5, em, ext) ==
+                Approx(0.25).margin(1e-3));
+    }
+
+    SECTION("Quantizes to round display values")
+    {
+        auto p = cubic.withQuantizedInterval(0.5f);
+        REQUIRE(p.valueToTheB(p.quantize(0.5)) == Approx(1.5).margin(1e-4));
+        REQUIRE(p.valueToTheB(p.quantize(-0.51)) == Approx(-1.5).margin(1e-4));
+        REQUIRE(p.quantize(0.1) == Approx(0).margin(1e-6));
+        REQUIRE(p.quantize(1) == 1);
+        REQUIRE(p.quantize(-1) == -1);
+
+        auto s = cubic.withQuantizedStepCount(20);
+        REQUIRE(s.valueToTheB(s.quantize(0.6)) == Approx(2).margin(1e-4));
+
+        for (int i = -20; i <= 20; ++i)
+        {
+            auto q = p.quantize(i / 20.f);
+            INFO(i);
+            REQUIRE(p.quantize(q) == Approx(q).margin(1e-6));
+        }
+    }
+
+    SECTION("Modulation display, whose up and down differ")
+    {
+        // 10 * 0.6^3 = 2.16, 10 * 0.4^3 = 0.64
+        auto md = cubic.modulationNaturalToString(0.5, 0.1, true);
+        REQUIRE(md.has_value());
+        REQUIRE(md->value == "0.91 %");
+        REQUIRE(md->summary == "+/- 0.91 %");
+        REQUIRE(md->changeUp == "0.91 %");
+        REQUIRE(md->changeDown == "-0.61 %");
+        REQUIRE(md->baseValue == "1.25 %");
+        REQUIRE(md->valUp == "2.16 %");
+        REQUIRE(md->valDown == "0.64 %");
+        REQUIRE(md->singleLineModulationSummary == "0.64 % < 1.25 % > 2.16 %");
+
+        auto uni = cubic.modulationNaturalToString(0.5, 0.1, false);
+        REQUIRE(uni->summary == "0.91 %");
+        REQUIRE(uni->changeDown.empty());
+        REQUIRE(uni->valDown.empty());
+    }
+
+    SECTION("Modulation about a negative base and through zero")
+    {
+        auto md = cubic.modulationNaturalToString(-0.5, 0.1, true);
+        REQUIRE(md->value == "0.61 %");
+        REQUIRE(md->changeDown == "-0.91 %");
+        REQUIRE(md->valUp == "-0.64 %");
+        REQUIRE(md->valDown == "-2.16 %");
+
+        auto across = cubic.modulationNaturalToString(0.1, 0.6, true);
+        REQUIRE(across->valUp == "3.43 %");
+        REQUIRE(across->valDown == "-1.25 %");
+
+        auto inverted = cubic.modulationNaturalToString(0.5, -0.1, true);
+        REQUIRE(inverted->summary == "-/+ 0.61 %");
+    }
+
+    SECTION("Modulation past the ends")
+    {
+        auto md = cubic.modulationNaturalToString(-0.8, 0.5, true);
+        REQUIRE(md->valDown == "<-10.00 %");
+        REQUIRE(md->changeDown == "<-4.88 %");
+
+        auto un =
+            cubic.modulationNaturalToString(0.5, 1.5, true, FS().withModulationClamped(false));
+        REQUIRE(un->valUp == "80.00 %");
+    }
+
+    SECTION("Modulation from string round trips")
+    {
+        for (auto base : {-0.8f, -0.5f, 0.f, 0.3f, 1.f})
+            for (auto depth : {-2.f, -1.2f, -0.4f, 0.4f, 1.2f, 2.f})
+            {
+                INFO("base " << base << " depth " << depth);
+                auto md = cubic.modulationNaturalToString(base, depth, false,
+                                                          FS().withModulationClamped(false));
+                auto r = cubic.modulationNaturalFromString(md->value, base, em);
+                REQUIRE(r.has_value());
+                REQUIRE(cubic.valueToTheB(base + *r) ==
+                        Approx(cubic.valueToTheB(base + depth)).margin(0.006));
+            }
+    }
+
+    SECTION("Modulation from string with C and D")
+    {
+        auto p =
+            pmd::ParamMetaData().asFloat().withRange(0, 3).withAValuePlusCToTheBPlusDFormatting(
+                2, 2, 1, -5, "u");
+        auto md = p.modulationNaturalToString(1, 1, false);
+        REQUIRE(md->value == "10.00 u"); // 13 - 3
+        REQUIRE(*p.modulationNaturalFromString(md->value, 1, em) == Approx(1));
+    }
+
+    SECTION("Modulation from string refuses what it cannot reach or read")
+    {
+        // the deepest from 0 is a throw of 2, so 80%
+        REQUIRE(*cubic.modulationNaturalFromString("80 %", 0, em) == Approx(2));
+        for (auto text : {"80.1 %", "-80.1 %", "hello"})
+        {
+            INFO(text);
+            em.clear();
+            REQUIRE(!cubic.modulationNaturalFromString(text, 0, em).has_value());
+            REQUIRE(!em.empty());
+        }
+    }
+
+    SECTION("Quanta only keeps the curve without the strings")
+    {
+        auto p = pmd::ParamMetaData().asFloat().withRange(-1, 1);
+        p.quantaOnly = true;
+        auto q = p.withAValueToTheBFormatting(10, 3, "%");
+        REQUIRE(q.unit.empty());
+        REQUIRE(q.valueToTheB(-0.5) == Approx(-1.25));
+        REQUIRE(!q.valueToString(0.5).has_value());
+    }
+}
+
 TEST_CASE("Modulation Natural To String", "[param]")
 {
     SECTION("Linear - symmetric bipolar")
@@ -1061,6 +1312,12 @@ TEST_CASE("Modulation Endpoints and Alternate Units", "[param]")
         };
         check(pmd::ParamMetaData().asPercent().withName("linear"), 0.8, 0.5);
         check(pmd::ParamMetaData().asEnvelopeTime().withName("2^x"), 4.5, 2.0);
+        check(pmd::ParamMetaData()
+                  .asFloat()
+                  .withRange(-1, 1)
+                  .withAValueToTheBFormatting(10, 3, "%")
+                  .withName("v^3"),
+              0.8, 0.5);
         check(pmd::ParamMetaData().as25SecondExpTime().withName("exp"), 0.8, 0.5);
         check(pmd::ParamMetaData().asCubicDecibelUpTo(12.f).withName("cubic db"), 1.0, 0.5);
         check(pmd::ParamMetaData().as25SecondTemposyncableExpTime().withName("temposync"), 0.8, 0.5,
@@ -1107,6 +1364,12 @@ TEST_CASE("Endpoint text reads back as the endpoint", "[param]")
               .withDecimalPlaces(4)
               .withATwoToTheBFormatting(1, 1, "x")
               .withName("2^x"));
+    check(pmd::ParamMetaData()
+              .asFloat()
+              .withRange(-2.f / 3.f, 2.f / 3.f)
+              .withDecimalPlaces(3)
+              .withAValueToTheBFormatting(10, 3, "%")
+              .withName("v^3"));
 }
 
 TEST_CASE("Logarithmic Display Scale", "[param]")
