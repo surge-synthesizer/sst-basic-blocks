@@ -114,6 +114,36 @@ TEST_CASE("FXModControl valueStereo180", "[mod]")
     }
 }
 
+template <smod::RandomBehavior RB> void checkRandomHoldsWithRateOff()
+{
+    using mc_t = smod::FXModControl<32, RB>;
+
+    mc_t mc(48000, 1.0 / 48000);
+    auto valueAt = [&mc](float phase) {
+        for (int s = 0; s < 4; ++s)
+        {
+            mc.processStartOfBlock(mc_t::mod_snh, 0.f, 1.f, phase);
+        }
+        return mc.valueQuad();
+    };
+
+    auto held = valueAt(0.4f);
+    for (int s = 0; s < 100; ++s)
+    {
+        INFO("Block " << s);
+        REQUIRE(valueAt(0.4f) == held);
+    }
+
+    REQUIRE(valueAt(0.6f) != held);
+}
+
+TEST_CASE("FXModControl random waves hold their value with the rate off", "[mod]")
+{
+    SECTION("Single") { checkRandomHoldsWithRateOff<smod::rnd_single>(); }
+    SECTION("Dual Stereo") { checkRandomHoldsWithRateOff<smod::rnd_dual_stereo>(); }
+    SECTION("Quad") { checkRandomHoldsWithRateOff<smod::rnd_quad>(); }
+}
+
 static constexpr int bs{8};
 static constexpr double tbs{1.0 / bs};
 

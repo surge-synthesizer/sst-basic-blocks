@@ -27,7 +27,9 @@
 #ifndef INCLUDE_SST_BASIC_BLOCKS_MODULATORS_FXMODCONTROL_H
 #define INCLUDE_SST_BASIC_BLOCKS_MODULATORS_FXMODCONTROL_H
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 #include <array>
 
@@ -130,28 +132,12 @@ struct FXModControl
 
             if (mwave == mod_noise || mwave == mod_snh)
             {
-                if constexpr (RB == rnd_single)
-                {
-                    for (int i = 0; i < 4; ++i)
-                    {
-                        thisphase[i] *= 16.f;
+                thisphase[0] *= 16.f;
 
-                        if ((int)thisphase[i] != (int)lfophase)
-                        {
-                            rndreset[i] = true;
-                            lfophase = (float)((int)thisphase[i]);
-                        }
-                    }
-                }
-                else
+                if ((int)thisphase[0] != (int)lfophase)
                 {
-                    thisphase[0] *= 16.f;
-
-                    if ((int)thisphase[0] != (int)lfophase)
-                    {
-                        rndreset[0] = true;
-                        lfophase = (float)((int)thisphase[0]);
-                    }
+                    std::fill(std::begin(rndreset), std::end(rndreset), true);
+                    lfophase = (float)((int)thisphase[0]);
                 }
             }
         }
