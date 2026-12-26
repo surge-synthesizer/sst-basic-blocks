@@ -252,6 +252,16 @@ struct ParamMetaData
                 return std::clamp(xv, minVal, maxVal);
             }
             break;
+            case A_VALUE_TO_THE_B:
+            {
+                // the interval is in display units
+                auto dI = quantization == Quantization::CUSTOM_INTERVAL
+                              ? (double)quantizationParam
+                              : (valueToTheB(maxVal) - valueToTheB(minVal)) / quantizationParam;
+                auto qv = dI * std::round(valueToTheB(f) / dI);
+                return std::clamp((float)valueFromTheB(qv), minVal, maxVal);
+            }
+            break;
             default:
             {
                 auto dI = quantization == Quantization::CUSTOM_INTERVAL
@@ -530,6 +540,7 @@ struct ParamMetaData
     {
         LINEAR,            // out = A * r + B
         A_TWO_TO_THE_B,    // out = A 2^(B r + C) + D
+        A_VALUE_TO_THE_B,  // out = A (r + C)^B + D, where the power keeps the sign of r + C
         CUBED_AS_DECIBEL,  // the underlier is an amplitude applied as v*v*v and displayed as db
         SCALED_OFFSET_EXP, // (exp(A + x ( B - A )) + C) / D
         DECIBEL,           // TODO - implement
@@ -822,6 +833,47 @@ struct ParamMetaData
         res.displayScale = A_TWO_TO_THE_B;
         res.supportsStringConversion = true;
         return res;
+    }
+
+    // For a value the dsp raises to a power, like a cubed knob throw. B has to be above zero. The
+    // power is odd about v = -C, so it carries on through zero and always inverts.
+    ParamMetaData withAValueToTheBFormatting(float A, float B, std::string_view units)
+    {
+        return withAValuePlusCToTheBFormatting(A, B, 0.f, units);
+    }
+
+    ParamMetaData withAValuePlusCToTheBFormatting(float A, float B, float C, std::string_view units)
+    {
+        return withAValuePlusCToTheBPlusDFormatting(A, B, C, 0.f, units);
+    }
+
+    ParamMetaData withAValuePlusCToTheBPlusDFormatting(float A, float B, float C, float D,
+                                                       std::string_view units)
+    {
+        assert(A != 0);
+        assert(B > 0);
+        auto res = *this;
+        res.svA = A;
+        res.svB = B;
+        res.svC = C;
+        res.svD = D;
+        if (!res.quantaOnly)
+            res.unit = units;
+        res.displayScale = A_VALUE_TO_THE_B;
+        res.supportsStringConversion = true;
+        return res;
+    }
+
+    // the A_VALUE_TO_THE_B curve and its inverse
+    double valueToTheB(double v) const
+    {
+        auto u = v + svC;
+        return svA * std::copysign(std::pow(std::fabs(u), (double)svB), u) + svD;
+    }
+    double valueFromTheB(double d) const
+    {
+        auto u = (d - svD) / svA;
+        return std::copysign(std::pow(std::fabs(u), 1.0 / svB), u) - svC;
     }
 
     // A e^ (Bx + C) + d
@@ -1511,6 +1563,17 @@ inline std::optional<std::string> ParamMetaData::valueToString(float val,
             }
         }
         break;
+    case A_VALUE_TO_THE_B:
+    {
+        auto dval = valueToTheB(val);
+        // the size picks the unit, so both signs switch at the same place
+        if (fs.isNoUnits)
+            return fmt::format("{:.{}f}", dval,
+                               (fs.isHighPrecision ? (decimalPlaces + 4) : decimalPlaces));
+        auto [rsv, dp, u] = alternateScaledDelta(dval, fs);
+        return fmt::format("{:.{}f}{}{:s}", rsv, dp, unitSeparator, u);
+    }
+    break;
     case LOGARITHMIC:
     {
         if (val <= 0)
@@ -1853,6 +1916,39 @@ inline std::optional<float> ParamMetaData::valueFromString(std::string_view v, s
         }
     }
     break;
+    case A_VALUE_TO_THE_B:
+    {
+        try
+        {
+            auto d = applyAlternateUnscalingOnFromString(v, detail::toFloat(v));
+            auto r = valueFromTheB(d);
+
+            if (fs.isExtended)
+                r = (r - exB) / exA;
+
+            // This has a float rounding issue at the extrema
+            if (std::fabs(r - maxVal) < 1e-6 && r > maxVal)
+                return maxVal;
+            if (std::fabs(r - minVal) < 1e-6 && r < minVal)
+                return minVal;
+
+            if (!(r >= minVal && r <= maxVal))
+            {
+                if (auto e = endpointWithText(v, fs))
+                    return e;
+                errMsg = rangeMsg();
+                return std::nullopt;
+            }
+
+            return (float)r;
+        }
+        catch (const std::exception &)
+        {
+            errMsg = rangeMsg();
+            return std::nullopt;
+        }
+    }
+    break;
     case LOGARITHMIC:
     {
         if (detail::isNegativeInfinity(v))
@@ -2065,6 +2161,7 @@ ParamMetaData::modulationNaturalToString(float naturalBaseVal, float modulationN
         return result;
     }
     case A_TWO_TO_THE_B:
+    case A_VALUE_TO_THE_B:
     {
         auto nvu = naturalBaseVal + modulationNatural;
         auto nvd = naturalBaseVal - modulationNatural;
@@ -2076,9 +2173,14 @@ ParamMetaData::modulationNaturalToString(float naturalBaseVal, float modulationN
             clampModulationEndpoint(nvd, downPfx);
         }
 
-        auto scv = svA * pow(2, svB * naturalBaseVal + svC) + svD;
-        auto svu = svA * pow(2, svB * nvu + svC) + svD;
-        auto svd = svA * pow(2, svB * nvd + svC) + svD;
+        auto toDisplay = [this, &fs](float x) -> double {
+            if (displayScale == A_VALUE_TO_THE_B)
+                return valueToTheB(fs.isExtended ? exA * x + exB : x);
+            return svA * pow(2, svB * x + svC) + svD;
+        };
+        auto scv = toDisplay(naturalBaseVal);
+        auto svu = toDisplay(nvu);
+        auto svd = toDisplay(nvd);
         auto du = svu - scv;
         auto dd = svd - scv;
 
@@ -2306,6 +2408,44 @@ ParamMetaData::modulationNaturalFromString(std::string_view deltaNatural, float 
             return (float)(r - naturalBaseVal);
         }
         catch (const std::exception &e)
+        {
+            errMsg = "Unable to convert " + std::string(deltaNatural) + " to a float";
+            return std::nullopt;
+        }
+    }
+    break;
+    case A_VALUE_TO_THE_B:
+    {
+        try
+        {
+            auto toDisplay = [this, &fs](double x) {
+                return valueToTheB(fs.isExtended ? exA * x + exB : x);
+            };
+            auto mv =
+                applyAlternateUnscalingOnFromString(deltaNatural, detail::toFloat(deltaNatural));
+            auto base = toDisplay(naturalBaseVal);
+            auto r = valueFromTheB(base + mv);
+            if (fs.isExtended)
+                r = (r - exB) / exA;
+
+            double dist = r - naturalBaseVal;
+            double rg = maxVal - minVal;
+            if (!(std::fabs(dist) <= rg))
+            {
+                // the full depth can display rounded just past itself
+                auto deepest = toDisplay(naturalBaseVal + std::copysign(rg, dist)) - base;
+                auto rounding = 0.5 * std::pow(10.0, -decimalPlaces) + 1e-6 * std::fabs(deepest);
+                if (!(std::fabs(mv) <= std::fabs(deepest) + rounding))
+                {
+                    errMsg = fmt::format("Maximum depth: {:.{}f}{}{}", deepest, decimalPlaces,
+                                         unitSeparator, unit);
+                    return std::nullopt;
+                }
+                dist = std::copysign(rg, dist);
+            }
+            return (float)dist;
+        }
+        catch (const std::exception &)
         {
             errMsg = "Unable to convert " + std::string(deltaNatural) + " to a float";
             return std::nullopt;
