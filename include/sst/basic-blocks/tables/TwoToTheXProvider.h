@@ -39,7 +39,8 @@ struct TwoToTheXProvider
     static constexpr int intBase{-15};
     static constexpr int providerRange{32};
 
-    float baseValue[providerRange]{};
+    // one extra, as twoToThe clamps to providerRange inclusive
+    float baseValue[providerRange + 1]{};
 
     static constexpr int nInterp{1001};
     float table_two_to_the alignas(16)[nInterp];
@@ -49,7 +50,7 @@ struct TwoToTheXProvider
         if (isInit)
             return;
 
-        for (int i = 0; i < providerRange; i++)
+        for (int i = 0; i <= providerRange; i++)
         {
             baseValue[i] = pow(2.0, i + intBase);
         }
