@@ -63,6 +63,87 @@ TEST_CASE("Mod LFO Is Well Behaved", "[mod]")
     }
 }
 
+TEST_CASE("FXModControl valueStereo180", "[mod]")
+{
+    using mc_t = smod::FXModControl<32>;
+
+    SECTION("Periodic waves are half a cycle apart at full width")
+    {
+        for (int m = mc_t::mod_sine; m <= mc_t::mod_square; ++m)
+        {
+            mc_t mc(48000, 1.0 / 48000);
+            std::vector<std::array<float, 2>> values;
+
+            for (int s = 0; s < 128; ++s)
+            {
+                mc.processStartOfBlock(m, 1.f / 64.f, 1.f, 0.f, 1.f);
+                values.push_back(mc.valueStereo180());
+            }
+
+            // the first two blocks both report the first value, so start past them
+            for (int s = 2; s < 96; ++s)
+            {
+                INFO("Wave " << m << " block " << s);
+                REQUIRE(values[s][1] == Approx(values[s + 32][0]).margin(1e-5));
+            }
+        }
+    }
+
+    SECTION("Every wave is mono at zero width, random waves are not at full width")
+    {
+        for (int m = mc_t::mod_sine; m <= mc_t::mod_snh; ++m)
+        {
+            mc_t mono(48000, 1.0 / 48000), wide(48000, 1.0 / 48000);
+            float largestDifference{0.f};
+
+            for (int s = 0; s < 1000; ++s)
+            {
+                INFO("Wave " << m << " block " << s);
+                mono.processStartOfBlock(m, 0.01f, 1.f, 0.f, 0.f);
+                auto [l, r] = mono.valueStereo180();
+                REQUIRE(l == Approx(r).margin(1e-5));
+
+                wide.processStartOfBlock(m, 0.01f, 1.f, 0.f, 1.f);
+                auto [wl, wr] = wide.valueStereo180();
+                largestDifference = std::max(largestDifference, std::fabs(wl - wr));
+            }
+
+            INFO("Wave " << m);
+            REQUIRE(largestDifference > 0.01f);
+        }
+    }
+}
+
+template <smod::RandomBehavior RB> void checkRandomHoldsWithRateOff()
+{
+    using mc_t = smod::FXModControl<32, RB>;
+
+    mc_t mc(48000, 1.0 / 48000);
+    auto valueAt = [&mc](float phase) {
+        for (int s = 0; s < 4; ++s)
+        {
+            mc.processStartOfBlock(mc_t::mod_snh, 0.f, 1.f, phase);
+        }
+        return mc.valueQuad();
+    };
+
+    auto held = valueAt(0.4f);
+    for (int s = 0; s < 100; ++s)
+    {
+        INFO("Block " << s);
+        REQUIRE(valueAt(0.4f) == held);
+    }
+
+    REQUIRE(valueAt(0.6f) != held);
+}
+
+TEST_CASE("FXModControl random waves hold their value with the rate off", "[mod]")
+{
+    SECTION("Single") { checkRandomHoldsWithRateOff<smod::rnd_single>(); }
+    SECTION("Dual Stereo") { checkRandomHoldsWithRateOff<smod::rnd_dual_stereo>(); }
+    SECTION("Quad") { checkRandomHoldsWithRateOff<smod::rnd_quad>(); }
+}
+
 static constexpr int bs{8};
 static constexpr double tbs{1.0 / bs};
 

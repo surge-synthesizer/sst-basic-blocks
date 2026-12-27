@@ -27,7 +27,9 @@
 #ifndef INCLUDE_SST_BASIC_BLOCKS_MODULATORS_FXMODCONTROL_H
 #define INCLUDE_SST_BASIC_BLOCKS_MODULATORS_FXMODCONTROL_H
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 #include <array>
 
@@ -117,6 +119,8 @@ struct FXModControl
         std::array<float, 4> thisphase;
         float thiswidth = std::clamp(width, 0.f, 1.f);
 
+        isRandomWave = (mwave == mod_noise || mwave == mod_snh);
+
         if (thisrate > 0)
         {
             lfophase = fmod(lfophase + thisrate, 1.0);
@@ -128,28 +132,12 @@ struct FXModControl
 
             if (mwave == mod_noise || mwave == mod_snh)
             {
-                if constexpr (RB == rnd_single)
-                {
-                    for (int i = 0; i < 4; ++i)
-                    {
-                        thisphase[i] *= 16.f;
+                thisphase[0] *= 16.f;
 
-                        if ((int)thisphase[i] != (int)lfophase)
-                        {
-                            rndreset[i] = true;
-                            lfophase = (float)((int)thisphase[i]);
-                        }
-                    }
-                }
-                else
+                if ((int)thisphase[0] != (int)lfophase)
                 {
-                    thisphase[0] *= 16.f;
-
-                    if ((int)thisphase[0] != (int)lfophase)
-                    {
-                        rndreset[0] = true;
-                        lfophase = (float)((int)thisphase[0]);
-                    }
+                    std::fill(std::begin(rndreset), std::end(rndreset), true);
+                    lfophase = (float)((int)thisphase[0]);
                 }
             }
         }
@@ -523,6 +511,23 @@ struct FXModControl
         return res;
     }
 
+    // dual stereo random waves only narrow to mono within outputs 0 and 1
+    inline std::array<float, 2> valueStereo180() const noexcept
+    {
+        const int right = (RB == rnd_dual_stereo && isRandomWave) ? 1 : 2;
+        std::array res = {
+            lfoVals[0].v * depthLerp.v,
+            lfoVals[right].v * depthLerp.v,
+        };
+        return res;
+    }
+    inline std::array<float, 2> nextStereo180ValueInBlock()
+    {
+        auto res = this->valueStereo180();
+        process();
+        return res;
+    }
+
     inline std::array<float, 4> valueQuad() const noexcept
     {
         std::array res = {lfoVals[0].v * depthLerp.v, lfoVals[1].v * depthLerp.v,
@@ -562,6 +567,7 @@ struct FXModControl
 
   private:
     bool first{true};
+    bool isRandomWave{false};
     std::array<dsp::lipol<float, blockSize, true>, 4> lfoVals{};
     dsp::lipol<float, blockSize, true> depthLerp{};
 
