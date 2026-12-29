@@ -32,6 +32,7 @@
 #include "sst/basic-blocks/tables/TwoToTheXProvider.h"
 #include "sst/basic-blocks/tables/ExpTimeProvider.h"
 #include "sst/basic-blocks/tables/TemposyncSupport.h"
+#include "sst/basic-blocks/tables/GenericLinearLUT.h"
 
 namespace tabl = sst::basic_blocks::tables;
 
@@ -363,4 +364,110 @@ TEST_CASE("Temposync ZeroOne", "[tables]")
             prev = b;
         }
     }
+}
+
+namespace lut_test
+{
+struct HeldExp
+{
+    static double f(double x) { return std::exp(x); }
+    static constexpr double lo{-2}, hi{1};
+    static constexpr tabl::LUTEnds ends{tabl::LUTEnds::HOLD_ENDS};
+};
+
+// the largest error over a..b, at points that miss the table's own
+template <typename LUT, typename F> double worstError(const LUT &lut, F &&f, double a, double b)
+{
+    double res{0};
+    static constexpr int steps{100003};
+    for (int i = 0; i <= steps; ++i)
+    {
+        auto x = a + (b - a) * i / steps;
+        res = std::max(res, std::fabs(lut.at(x) - f(x)));
+    }
+    return res;
+}
+
+template <size_t N> void checkSines()
+{
+    auto phase = std::make_unique<tabl::Sin01PhaseLUT<N>>();
+    auto radians = std::make_unique<tabl::SinRadiansLUT<N>>();
+    auto sinPhase = [](double x) { return std::sin(2 * M_PI * x); };
+    auto sinRadians = [](double x) { return std::sin(x); };
+
+    auto h = 2 * M_PI / N;
+    auto bound = h * h / 8 + 3e-7;
+    INFO("Table size " << N << " bound " << bound);
+    REQUIRE(worstError(*phase, sinPhase, 0, 1) < bound);
+    REQUIRE(worstError(*phase, sinPhase, -3.2, 3.2) < bound);
+    REQUIRE(worstError(*phase, sinPhase, 1000, 1001) < bound);
+    REQUIRE(worstError(*phase, sinPhase, -1001, -1000) < bound);
+    REQUIRE(worstError(*radians, sinRadians, -20, 20) < bound);
+    REQUIRE(worstError(*radians, sinRadians, 6000, 6010) < bound);
+
+    // and the bound is not just loose
+    REQUIRE(worstError(*phase, sinPhase, 0, 1) > 0.5 * h * h / 8);
+}
+} // namespace lut_test
+
+TEST_CASE("Generic Linear LUT Sines", "[tables]")
+{
+    lut_test::checkSines<256>();
+    lut_test::checkSines<1024>();
+    lut_test::checkSines<2048>();
+
+    tabl::Sin01PhaseLUT<1024> lut;
+    REQUIRE(lut.at(0) == 0.f);
+    REQUIRE(lut.at(0.25) == 1.f);
+    REQUIRE(lut.at(0.75) == -1.f);
+    for (int i = -40; i < 40; ++i)
+        REQUIRE(lut.at(i / 8.0) == lut.at(i / 8.0 + 7));
+    // no step where it wraps
+    REQUIRE(lut.at(1 - 1e-9) == Approx(0).margin(1e-6));
+    REQUIRE(lut.at(-1e-9) == Approx(0).margin(1e-6));
+}
+
+TEST_CASE("Generic Linear LUT Gaussian Is Zero Outside", "[tables]")
+{
+    auto gauss = [](double x) { return std::exp(-0.5 * x * x); };
+    tabl::GaussianLUT<1024> lut;
+    // the second derivative is largest at the peak, where it is 1
+    auto h = 8.0 / 1024;
+    REQUIRE(lut_test::worstError(lut, gauss, -4, 4) < h * h / 8 + 1e-7);
+    REQUIRE(lut.at(0) == 1.f);
+    REQUIRE(lut.at(4) == Approx(gauss(4)));
+    REQUIRE(lut.at(-4) == Approx(gauss(4)));
+    REQUIRE(lut.at(1.234) == Approx(lut.at(-1.234)));
+
+    auto inf = std::numeric_limits<double>::infinity();
+    for (auto x : {4.001, 100.0, 1e30, inf})
+    {
+        REQUIRE(lut.at(x) == 0.f);
+        REQUIRE(lut.at(-x) == 0.f);
+    }
+    REQUIRE(lut.at(std::numeric_limits<double>::quiet_NaN()) == 0.f);
+
+    tabl::GaussianLUT<1000, 5> wide;
+    REQUIRE(wide.at(4.5) == Approx(gauss(4.5)).margin(1e-6));
+    REQUIRE(wide.at(5.01) == 0.f);
+}
+
+TEST_CASE("Generic Linear LUT Holds Its Ends", "[tables]")
+{
+    // only a table that wraps needs a power of two
+    tabl::GenericLinearLUT<777, lut_test::HeldExp> lut;
+    auto h = 3.0 / 777;
+    REQUIRE(lut_test::worstError(
+                lut, [](double x) { return std::exp(x); }, -2, 1) < h * h / 8 * std::exp(1) + 5e-7);
+
+    auto low = (float)std::exp(-2.0), high = (float)std::exp(1.0);
+    auto inf = std::numeric_limits<double>::infinity();
+    REQUIRE(lut.at(-2) == low);
+    REQUIRE(lut.at(1) == high);
+    for (auto x : {2.001, 100.0, 1e30, inf})
+    {
+        REQUIRE(lut.at(-x) == low);
+        REQUIRE(lut.at(x) == high);
+    }
+    REQUIRE(lut.at(std::numeric_limits<double>::quiet_NaN()) == low);
 }
